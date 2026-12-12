@@ -1,5 +1,5 @@
 import { saveActionStatus } from '../../storage/status';
-import { canConfirmSale, findSaleConfirmation, isSellButtonReady, readInventory, readSellButton } from './dom';
+import { canConfirmSale, findSaleConfirmation, isSellButtonReady, readInventory, readSaleSummary, readSellButton } from './dom';
 import type { ActionSettings, ActionStatus, AutoSellState } from './types';
 
 export const CLICK_GUARD_MS = 5_000;
@@ -27,7 +27,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
   let settings = initial; let state: AutoSellState = 'disabled'; let observer: MutationObserver | null = null;
   let debounce: ReturnType<typeof setTimeout> | null = null; let safety: ReturnType<typeof setInterval> | null = null;
   let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = ''; let stageSince = Date.now();
-  let lastConfirmAt = 0; let confirmRetries = 0; let failedCycles = 0; let halted = false; let cooldownEndedAt = 0;
+  let lastConfirmAt = 0; let confirmRetries = 0; let failedCycles = 0; let halted = false; let cooldownEndedAt = 0; let lastSummary = '';
   let status: ActionStatus = { connected: true, state, inventory: { current: null, capacity: null }, threshold: settings.threshold,
     sellButton: { found: false, ready: false, disabled: false, classes: [], cooldownText: null }, confirmationFound: false,
     lastEvaluation: null, lastSellClick: null, lastConfirmation: null, lastSale: null, lastError: null, logs: [] };
@@ -50,7 +50,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
       if (halted) { persist(); return; }
       const modalPendingConfirmation = Boolean(modal) && (state === 'opening-sale' || state === 'waiting-for-confirmation');
       if (TIMED_STATES.includes(state) && !modalPendingConfirmation && Date.now() - stageSince > STAGE_TIMEOUT_MS) {
-        const details = `${tabState()}, modal ${modal ? 'open' : 'closed'}, inventory ${inventory ? `${inventory.current}/${inventory.capacity}` : 'unknown'}, button ${!button ? 'missing' : ready ? 'ready' : 'cooldown'}`;
+        const details = `${tabState()}, modal ${modal ? 'open' : 'closed'}, inventory ${inventory ? `${inventory.current}/${inventory.capacity}` : 'unknown'}, button ${!button ? 'missing' : ready ? 'ready' : 'cooldown'}, last modal "${lastSummary || 'none'}"`;
         failedCycles += 1; cycleActive = false;
         if (failedCycles >= MAX_FAILED_CYCLES) {
           halted = true;
@@ -82,7 +82,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
       }
       if (state === 'opening-sale' || state === 'waiting-for-confirmation') {
         if (!modal) { transition('waiting-for-confirmation'); persist(); return; }
-        log('confirmation detected');
+        lastSummary = readSaleSummary(modal); log(`confirmation detected: "${lastSummary}"`);
         if (!settings.autoConfirm) { transition('waiting-for-manual-confirmation'); persist(); return; }
         transition('confirming-sale'); const current = findSaleConfirmation();
         if (!settings.enabled || !current || current.card !== modal.card || !canConfirmSale(current)) {

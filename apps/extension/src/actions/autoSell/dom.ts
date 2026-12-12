@@ -26,4 +26,12 @@ export const findSaleConfirmation = (): ConfirmationDom | null => {
     if (normalizeText(title?.textContent ?? null) === SALE_TITLE && confirm && cancel) return { card, confirm, cancel };
   } return null;
 };
-export const canConfirmSale = (dom: ConfirmationDom): boolean => isElementVisible(dom.card) && isElementVisible(dom.confirm) && dom.confirm.isConnected && !dom.confirm.disabled && !dom.confirm.hasAttribute('disabled') && normalizeText(dom.confirm.textContent) === SALE_TITLE;
+// Text of the sale summary (items / gold the game says it will sell), for diagnostics only.
+export const readSaleSummary = (dom: ConfirmationDom, maxLength = 240): string => {
+  const body = dom.card.querySelector<HTMLElement>('#confirm-modal-body'); if (!body) return '';
+  const parts: string[] = []; const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) parts.push(node.textContent ?? '');
+  const text = normalizeText(parts.join(' '));
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
+};
+export const canConfirmSale =(dom: ConfirmationDom): boolean => isElementVisible(dom.card) && isElementVisible(dom.confirm) && dom.confirm.isConnected && !dom.confirm.disabled && !dom.confirm.hasAttribute('disabled') && normalizeText(dom.confirm.textContent) === SALE_TITLE;
