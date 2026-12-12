@@ -15,6 +15,10 @@ export const MAX_CONFIRM_RETRIES = 2;
 // After this many sale cycles in a row time out with no sale, stop clicking entirely
 // until the user turns Auto Sell off and on again, instead of looping forever.
 export const MAX_FAILED_CYCLES = 3;
+// The Sell button's countdown runs client-side and can reach zero slightly before the
+// server's cooldown ends; a sale sent in that gap is silently rejected (modal closes,
+// nothing sold). Wait this long after the cooldown ends before clicking Sell.
+export const POST_COOLDOWN_GRACE_MS = 3_000;
 const tabState = (): string => (typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 'tab hidden' : 'tab visible');
 const TIMED_STATES: readonly AutoSellState[] = ['opening-sale', 'waiting-for-confirmation', 'confirming-sale', 'waiting-for-cooldown'];
 export interface AutoSellController { update(settings: ActionSettings['autoSell']): void; stop(): void; evaluate(): void }
@@ -23,7 +27,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
   let settings = initial; let state: AutoSellState = 'disabled'; let observer: MutationObserver | null = null;
   let debounce: ReturnType<typeof setTimeout> | null = null; let safety: ReturnType<typeof setInterval> | null = null;
   let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = ''; let stageSince = Date.now();
-  let lastConfirmAt = 0; let confirmRetries = 0; let failedCycles = 0; let halted = false;
+  let lastConfirmAt = 0; let confirmRetries = 0; let failedCycles = 0; let halted = false; let cooldownEndedAt = 0;
   let status: ActionStatus = { connected: true, state, inventory: { current: null, capacity: null }, threshold: settings.threshold,
     sellButton: { found: false, ready: false, disabled: false, classes: [], cooldownText: null }, confirmationFound: false,
     lastEvaluation: null, lastSellClick: null, lastConfirmation: null, lastSale: null, lastError: null, logs: [] };
@@ -71,7 +75,11 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
           persist(); return;
         }
       }
-      if (state === 'cooldown') { if (!button || !ready) { persist(); return; } log('cooldown finished'); cycleActive = false; }
+      if (state === 'cooldown') {
+        if (!button || !ready) { persist(); return; }
+        if (cooldownEndedAt < stageSince) { cooldownEndedAt = Date.now(); log(`cooldown finished; waiting ${POST_COOLDOWN_GRACE_MS / 1000}s before selling`); }
+        cycleActive = false;
+      }
       if (state === 'opening-sale' || state === 'waiting-for-confirmation') {
         if (!modal) { transition('waiting-for-confirmation'); persist(); return; }
         log('confirmation detected');
@@ -84,6 +92,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
       }
       if (!inventory || inventory.current <= settings.threshold) { cycleActive = false; if (inventory) failedCycles = 0; transition('waiting-for-threshold'); persist(); return; }
       if (!button || !ready) { transition(button ? 'cooldown' : 'waiting-for-sell-button'); persist(); return; }
+      if (Date.now() - cooldownEndedAt < POST_COOLDOWN_GRACE_MS) { persist(); return; }
       if (cycleActive || Date.now() - lastClickAt < CLICK_GUARD_MS) { log('blocked: click guard'); persist(); return; }
       const freshButton = readSellButton(); const freshInventory = readInventory();
       if (!settings.enabled || !freshButton || !isSellButtonReady(freshButton) || !freshInventory || freshInventory.current <= settings.threshold) { log('blocked: DOM changed before click'); persist(); return; }
