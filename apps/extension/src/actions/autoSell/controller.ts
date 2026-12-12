@@ -8,6 +8,11 @@ export const SAFETY_INTERVAL_MS = 1_000;
 // Automatic in-flight states must resolve within this window; otherwise the cycle is
 // assumed lost (modal never opened, sale silently failed, cooldown missed) and rearmed.
 export const STAGE_TIMEOUT_MS = 15_000;
+// If the sale modal is still open this long after a confirmation click (seen when the
+// game tab is in the background), click confirm again, at most MAX_CONFIRM_RETRIES times.
+export const CONFIRM_RETRY_MS = 2_000;
+export const MAX_CONFIRM_RETRIES = 2;
+const tabState = (): string => (typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 'tab hidden' : 'tab visible');
 const TIMED_STATES: readonly AutoSellState[] = ['opening-sale', 'waiting-for-confirmation', 'confirming-sale', 'waiting-for-cooldown'];
 export interface AutoSellController { update(settings: ActionSettings['autoSell']): void; stop(): void; evaluate(): void }
 
@@ -15,6 +20,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
   let settings = initial; let state: AutoSellState = 'disabled'; let observer: MutationObserver | null = null;
   let debounce: ReturnType<typeof setTimeout> | null = null; let safety: ReturnType<typeof setInterval> | null = null;
   let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = ''; let stageSince = Date.now();
+  let lastConfirmAt = 0; let confirmRetries = 0;
   let status: ActionStatus = { connected: true, state, inventory: { current: null, capacity: null }, threshold: settings.threshold,
     sellButton: { found: false, ready: false, disabled: false, classes: [], cooldownText: null }, confirmationFound: false,
     lastEvaluation: null, lastSellClick: null, lastConfirmation: null, lastSale: null, lastError: null, logs: [] };
@@ -35,7 +41,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
     try {
       const { inventory, button, ready, modal } = inspect();
       if (TIMED_STATES.includes(state) && Date.now() - stageSince > STAGE_TIMEOUT_MS) {
-        status.lastError = `Stuck in ${state} for over ${STAGE_TIMEOUT_MS / 1000}s; rearmed`;
+        status.lastError = `Stuck in ${state} for over ${STAGE_TIMEOUT_MS / 1000}s; rearmed (${tabState()}, modal ${modal ? 'open' : 'closed'}, inventory ${inventory ? `${inventory.current}/${inventory.capacity}` : 'unknown'}, button ${!button ? 'missing' : ready ? 'ready' : 'cooldown'})`;
         log(`recovered: ${status.lastError}`); cycleActive = false; transition('waiting-for-threshold');
       }
       if (state === 'waiting-for-manual-confirmation') {
@@ -44,7 +50,14 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
         else { cycleActive = false; transition('waiting-for-threshold'); log('blocked: confirmation cancelled'); }
       }
       if (state === 'waiting-for-cooldown' || state === 'confirming-sale') {
-        if (button && !ready) { cycleActive = false; status.lastSale = new Date().toISOString(); transition('cooldown'); log('cooldown started'); } else { persist(); return; }
+        if (button && !ready) { cycleActive = false; status.lastSale = new Date().toISOString(); transition('cooldown'); log('cooldown started'); }
+        else {
+          if (state === 'waiting-for-cooldown' && modal && settings.autoConfirm && confirmRetries < MAX_CONFIRM_RETRIES && Date.now() - lastConfirmAt >= CONFIRM_RETRY_MS && canConfirmSale(modal)) {
+            confirmRetries += 1; modal.confirm.click(); lastConfirmAt = Date.now(); status.lastConfirmation = new Date(lastConfirmAt).toISOString();
+            log(`confirmation retry ${confirmRetries}/${MAX_CONFIRM_RETRIES} (${tabState()}, modal still open)`);
+          }
+          persist(); return;
+        }
       }
       if (state === 'cooldown') { if (!button || !ready) { persist(); return; } log('cooldown finished'); cycleActive = false; }
       if (state === 'opening-sale' || state === 'waiting-for-confirmation') {
@@ -55,14 +68,14 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
         if (!settings.enabled || !current || current.card !== modal.card || !canConfirmSale(current)) {
           transition('error'); status.lastError = 'Confirmation became invalid'; cycleActive = false; persist(); return;
         }
-        current.confirm.click(); status.lastConfirmation = new Date().toISOString(); log('confirmation click'); transition('waiting-for-cooldown'); persist(); return;
+        current.confirm.click(); lastConfirmAt = Date.now(); confirmRetries = 0; status.lastConfirmation = new Date(lastConfirmAt).toISOString(); log(`confirmation click (${tabState()})`); transition('waiting-for-cooldown'); persist(); return;
       }
       if (!inventory || inventory.current <= settings.threshold) { cycleActive = false; transition('waiting-for-threshold'); persist(); return; }
       if (!button || !ready) { transition(button ? 'cooldown' : 'waiting-for-sell-button'); persist(); return; }
       if (cycleActive || Date.now() - lastClickAt < CLICK_GUARD_MS) { log('blocked: click guard'); persist(); return; }
       const freshButton = readSellButton(); const freshInventory = readInventory();
       if (!settings.enabled || !freshButton || !isSellButtonReady(freshButton) || !freshInventory || freshInventory.current <= settings.threshold) { log('blocked: DOM changed before click'); persist(); return; }
-      cycleActive = true; transition('opening-sale'); freshButton.click(); lastClickAt = Date.now(); status.lastSellClick = new Date(lastClickAt).toISOString(); log('sell click'); persist();
+      cycleActive = true; transition('opening-sale'); freshButton.click(); lastClickAt = Date.now(); status.lastSellClick = new Date(lastClickAt).toISOString(); log(`sell click (${tabState()})`); persist();
     } catch (error) { cycleActive = false; transition('error'); status.lastError = error instanceof Error ? error.message : String(error); log(`blocked: ${status.lastError}`); persist(); }
   };
   const start = (): void => {
