@@ -12,6 +12,9 @@ export const STAGE_TIMEOUT_MS = 15_000;
 // game tab is in the background), click confirm again, at most MAX_CONFIRM_RETRIES times.
 export const CONFIRM_RETRY_MS = 2_000;
 export const MAX_CONFIRM_RETRIES = 2;
+// After this many sale cycles in a row time out with no sale, stop clicking entirely
+// until the user turns Auto Sell off and on again, instead of looping forever.
+export const MAX_FAILED_CYCLES = 3;
 const tabState = (): string => (typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 'tab hidden' : 'tab visible');
 const TIMED_STATES: readonly AutoSellState[] = ['opening-sale', 'waiting-for-confirmation', 'confirming-sale', 'waiting-for-cooldown'];
 export interface AutoSellController { update(settings: ActionSettings['autoSell']): void; stop(): void; evaluate(): void }
@@ -20,7 +23,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
   let settings = initial; let state: AutoSellState = 'disabled'; let observer: MutationObserver | null = null;
   let debounce: ReturnType<typeof setTimeout> | null = null; let safety: ReturnType<typeof setInterval> | null = null;
   let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = ''; let stageSince = Date.now();
-  let lastConfirmAt = 0; let confirmRetries = 0;
+  let lastConfirmAt = 0; let confirmRetries = 0; let failedCycles = 0; let halted = false;
   let status: ActionStatus = { connected: true, state, inventory: { current: null, capacity: null }, threshold: settings.threshold,
     sellButton: { found: false, ready: false, disabled: false, classes: [], cooldownText: null }, confirmationFound: false,
     lastEvaluation: null, lastSellClick: null, lastConfirmation: null, lastSale: null, lastError: null, logs: [] };
@@ -40,17 +43,26 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
     if (disposed || !settings.enabled) return;
     try {
       const { inventory, button, ready, modal } = inspect();
-      if (TIMED_STATES.includes(state) && Date.now() - stageSince > STAGE_TIMEOUT_MS) {
-        status.lastError = `Stuck in ${state} for over ${STAGE_TIMEOUT_MS / 1000}s; rearmed (${tabState()}, modal ${modal ? 'open' : 'closed'}, inventory ${inventory ? `${inventory.current}/${inventory.capacity}` : 'unknown'}, button ${!button ? 'missing' : ready ? 'ready' : 'cooldown'})`;
-        log(`recovered: ${status.lastError}`); cycleActive = false; transition('waiting-for-threshold');
+      if (halted) { persist(); return; }
+      const modalPendingConfirmation = Boolean(modal) && (state === 'opening-sale' || state === 'waiting-for-confirmation');
+      if (TIMED_STATES.includes(state) && !modalPendingConfirmation && Date.now() - stageSince > STAGE_TIMEOUT_MS) {
+        const details = `${tabState()}, modal ${modal ? 'open' : 'closed'}, inventory ${inventory ? `${inventory.current}/${inventory.capacity}` : 'unknown'}, button ${!button ? 'missing' : ready ? 'ready' : 'cooldown'}`;
+        failedCycles += 1; cycleActive = false;
+        if (failedCycles >= MAX_FAILED_CYCLES) {
+          halted = true;
+          status.lastError = `Stopped: ${failedCycles} sale attempts in a row had no effect (${details}). Turn Auto Sell off and on to try again.`;
+          log(`halted: ${status.lastError}`); transition('error'); persist(); return;
+        }
+        status.lastError = `Stuck in ${state} for over ${STAGE_TIMEOUT_MS / 1000}s; rearmed, failed cycle ${failedCycles}/${MAX_FAILED_CYCLES} (${details})`;
+        log(`recovered: ${status.lastError}`); transition('waiting-for-threshold');
       }
       if (state === 'waiting-for-manual-confirmation') {
         if (modal) { persist(); return; }
-        if (button && !ready) { cycleActive = false; status.lastConfirmation = new Date().toISOString(); status.lastSale = status.lastConfirmation; transition('cooldown'); log('cooldown started'); }
+        if (button && !ready) { cycleActive = false; failedCycles = 0; status.lastConfirmation = new Date().toISOString(); status.lastSale = status.lastConfirmation; transition('cooldown'); log('cooldown started'); }
         else { cycleActive = false; transition('waiting-for-threshold'); log('blocked: confirmation cancelled'); }
       }
       if (state === 'waiting-for-cooldown' || state === 'confirming-sale') {
-        if (button && !ready) { cycleActive = false; status.lastSale = new Date().toISOString(); transition('cooldown'); log('cooldown started'); }
+        if (button && !ready) { cycleActive = false; failedCycles = 0; status.lastSale = new Date().toISOString(); transition('cooldown'); log('cooldown started'); }
         else {
           if (state === 'waiting-for-cooldown' && modal && settings.autoConfirm && confirmRetries < MAX_CONFIRM_RETRIES && Date.now() - lastConfirmAt >= CONFIRM_RETRY_MS && canConfirmSale(modal)) {
             confirmRetries += 1; modal.confirm.click(); lastConfirmAt = Date.now(); status.lastConfirmation = new Date(lastConfirmAt).toISOString();
@@ -70,7 +82,7 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
         }
         current.confirm.click(); lastConfirmAt = Date.now(); confirmRetries = 0; status.lastConfirmation = new Date(lastConfirmAt).toISOString(); log(`confirmation click (${tabState()})`); transition('waiting-for-cooldown'); persist(); return;
       }
-      if (!inventory || inventory.current <= settings.threshold) { cycleActive = false; transition('waiting-for-threshold'); persist(); return; }
+      if (!inventory || inventory.current <= settings.threshold) { cycleActive = false; if (inventory) failedCycles = 0; transition('waiting-for-threshold'); persist(); return; }
       if (!button || !ready) { transition(button ? 'cooldown' : 'waiting-for-sell-button'); persist(); return; }
       if (cycleActive || Date.now() - lastClickAt < CLICK_GUARD_MS) { log('blocked: click guard'); persist(); return; }
       const freshButton = readSellButton(); const freshInventory = readInventory();
@@ -85,7 +97,9 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
     safety = setInterval(evaluate, SAFETY_INTERVAL_MS); log('started'); schedule(); persist();
   };
   const stopRuntime = (): void => { clearRuntime(); cycleActive = false; transition('disabled'); log('stopped'); persist(); };
-  const update = (next: ActionSettings['autoSell']): void => { settings = next; status.threshold = next.threshold; if (!next.enabled) stopRuntime(); else { start(); schedule(); } };
+  const update = (next: ActionSettings['autoSell']): void => {
+    if (!next.enabled && halted) { halted = false; failedCycles = 0; log('halt cleared'); }
+    settings = next; status.threshold = next.threshold; if (!next.enabled) stopRuntime(); else { start(); schedule(); } };
   update(initial);
   return { update, evaluate, stop: () => { disposed = true; stopRuntime(); status.connected = false; persist(); } };
 };
