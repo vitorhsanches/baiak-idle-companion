@@ -20,8 +20,11 @@ if (manifest.content_scripts?.length !== 1) fail('exactly one content script is 
 const contentScript = manifest.content_scripts[0];
 if (JSON.stringify(contentScript.matches) !== JSON.stringify(['https://baiakidle.com/jogar', 'https://baiakidle.com/jogar/*'])) fail('content script route is not minimal');
 if (contentScript.run_at !== 'document_idle' || 'world' in contentScript) fail('content script must use the default isolated world at document_idle');
-if ('background' in manifest) fail('background is unnecessary for the action-first runtime');
-for (const entry of [manifest.side_panel?.default_path, ...contentScript.js]) if (typeof entry !== 'string' || !existsSync(resolve(outputDirectory, entry))) fail(`missing manifest entry: ${entry}`);
+if (JSON.stringify(manifest.background) !== JSON.stringify({ service_worker: 'background.js', type: 'module' })) fail('background must be the single local background.js worker');
+const builtBackground = existsSync(resolve(outputDirectory, 'background.js')) ? read(resolve(outputDirectory, 'background.js')) : '';
+if (!builtBackground.includes('setPanelBehavior')) fail('background.js must enable opening the side panel from the toolbar icon');
+for (const forbidden of ['chrome.tabs', 'chrome.scripting', 'onMessage', 'sendMessage']) if (builtBackground.includes(forbidden)) fail(`background.js must stay minimal: found ${forbidden}`);
+for (const entry of [manifest.side_panel?.default_path, manifest.background.service_worker, ...contentScript.js]) if (typeof entry !== 'string' || !existsSync(resolve(outputDirectory, entry))) fail(`missing manifest entry: ${entry}`);
 const builtContentScript = read(resolve(outputDirectory, 'content.js'));
 const contentViolations = contentScriptViolations(builtContentScript);
 if (contentViolations.length) fail(`content.js is not self-contained: ${contentViolations.join(', ')}`);

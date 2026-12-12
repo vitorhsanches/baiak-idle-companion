@@ -4,6 +4,7 @@
   "description": "Local action assistant for Baiak Idle.",
   "version": "0.1.0",
   "permissions": ["sidePanel", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [{
     "matches": ["https://baiakidle.com/jogar", "https://baiakidle.com/jogar/*"],
     "js": ["content.js"],

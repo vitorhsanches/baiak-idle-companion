@@ -19,7 +19,11 @@ export default defineConfig({
     outDir: resolve(__dirname, '../../dist/extension'),
     emptyOutDir: true,
     rollupOptions: {
-      input: { sidepanel: resolve(__dirname, 'index.html') }
+      input: {
+        sidepanel: resolve(__dirname, 'index.html'),
+        background: resolve(__dirname, 'src/background/index.ts')
+      },
+      output: { entryFileNames: (chunk) => chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js' }
     }
   }
 });
