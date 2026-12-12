@@ -5,18 +5,22 @@ import type { ActionSettings, ActionStatus, AutoSellState } from './types';
 export const CLICK_GUARD_MS = 5_000;
 export const DEBOUNCE_MS = 100;
 export const SAFETY_INTERVAL_MS = 1_000;
+// Automatic in-flight states must resolve within this window; otherwise the cycle is
+// assumed lost (modal never opened, sale silently failed, cooldown missed) and rearmed.
+export const STAGE_TIMEOUT_MS = 15_000;
+const TIMED_STATES: readonly AutoSellState[] = ['opening-sale', 'waiting-for-confirmation', 'confirming-sale', 'waiting-for-cooldown'];
 export interface AutoSellController { update(settings: ActionSettings['autoSell']): void; stop(): void; evaluate(): void }
 
 export const createAutoSellController = (initial: ActionSettings['autoSell'], write: (status: ActionStatus) => Promise<void> = saveActionStatus): AutoSellController => {
   let settings = initial; let state: AutoSellState = 'disabled'; let observer: MutationObserver | null = null;
   let debounce: ReturnType<typeof setTimeout> | null = null; let safety: ReturnType<typeof setInterval> | null = null;
-  let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = '';
+  let lastClickAt = 0; let disposed = false; let cycleActive = false; let signature = ''; let stageSince = Date.now();
   let status: ActionStatus = { connected: true, state, inventory: { current: null, capacity: null }, threshold: settings.threshold,
     sellButton: { found: false, ready: false, disabled: false, classes: [], cooldownText: null }, confirmationFound: false,
     lastEvaluation: null, lastSellClick: null, lastConfirmation: null, lastSale: null, lastError: null, logs: [] };
   const persist = (): void => { void write(structuredClone(status)).catch(() => undefined); };
   const log = (message: string): void => { status.logs = [...status.logs, { at: new Date().toISOString(), message }].slice(-50); console.info(`[BIC AutoSell] ${message}`); };
-  const transition = (next: AutoSellState): void => { if (state !== next) { log(`state: ${state} -> ${next}`); state = next; status.state = next; } };
+  const transition = (next: AutoSellState): void => { if (state !== next) { log(`state: ${state} -> ${next}`); state = next; status.state = next; stageSince = Date.now(); } };
   const clearRuntime = (): void => { observer?.disconnect(); observer = null; if (debounce) clearTimeout(debounce); debounce = null; if (safety) clearInterval(safety); safety = null; };
   const schedule = (): void => { if (!settings.enabled || disposed) return; if (debounce) clearTimeout(debounce); debounce = setTimeout(() => { debounce = null; evaluate(); }, DEBOUNCE_MS); };
   const inspect = () => {
@@ -30,6 +34,10 @@ export const createAutoSellController = (initial: ActionSettings['autoSell'], wr
     if (disposed || !settings.enabled) return;
     try {
       const { inventory, button, ready, modal } = inspect();
+      if (TIMED_STATES.includes(state) && Date.now() - stageSince > STAGE_TIMEOUT_MS) {
+        status.lastError = `Stuck in ${state} for over ${STAGE_TIMEOUT_MS / 1000}s; rearmed`;
+        log(`recovered: ${status.lastError}`); cycleActive = false; transition('waiting-for-threshold');
+      }
       if (state === 'waiting-for-manual-confirmation') {
         if (modal) { persist(); return; }
         if (button && !ready) { cycleActive = false; status.lastConfirmation = new Date().toISOString(); status.lastSale = status.lastConfirmation; transition('cooldown'); log('cooldown started'); }
