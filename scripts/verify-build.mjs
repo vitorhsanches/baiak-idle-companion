@@ -14,7 +14,7 @@ const manifestPath = resolve(outputDirectory, 'manifest.json');
 if (!existsSync(manifestPath)) fail('manifest.json is missing');
 const manifest = JSON.parse(read(manifestPath));
 if (manifest.manifest_version !== 3) fail('manifest is not V3');
-if (JSON.stringify(manifest.permissions) !== JSON.stringify(['sidePanel', 'storage'])) fail('permissions are not minimal');
+if (JSON.stringify(manifest.permissions) !== JSON.stringify(['sidePanel', 'storage', 'notifications'])) fail('permissions are not minimal');
 for (const forbidden of ['host_permissions', 'cookies', 'tabs', 'scripting', 'webRequest', '<all_urls>']) if (JSON.stringify(manifest).includes(forbidden)) fail(`forbidden manifest capability: ${forbidden}`);
 if (manifest.content_scripts?.length !== 1) fail('exactly one content script is required');
 const contentScript = manifest.content_scripts[0];
@@ -24,6 +24,7 @@ if (JSON.stringify(manifest.background) !== JSON.stringify({ service_worker: 'ba
 const builtBackground = existsSync(resolve(outputDirectory, 'background.js')) ? read(resolve(outputDirectory, 'background.js')) : '';
 if (!builtBackground.includes('setPanelBehavior')) fail('background.js must enable opening the side panel from the toolbar icon');
 for (const forbidden of ['chrome.tabs', 'chrome.scripting', 'onMessage', 'sendMessage']) if (builtBackground.includes(forbidden)) fail(`background.js must stay minimal: found ${forbidden}`);
+if (!existsSync(resolve(outputDirectory, 'icon-128.png'))) fail('icon-128.png (stall alert notification icon) is missing');
 for (const entry of [manifest.side_panel?.default_path, manifest.background.service_worker, ...contentScript.js]) if (typeof entry !== 'string' || !existsSync(resolve(outputDirectory, entry))) fail(`missing manifest entry: ${entry}`);
 const builtContentScript = read(resolve(outputDirectory, 'content.js'));
 const contentViolations = contentScriptViolations(builtContentScript);
